@@ -1,0 +1,10 @@
+# Учётные данные Wi-Fi — не коммитим
+secrets.h
+**/secrets.h
+
+# Сборка Arduino / PlatformIO
+build/
+.pio/
+*.bin
+*.elf
+*.map
