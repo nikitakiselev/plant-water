@@ -90,6 +90,18 @@ struct CalibData {
 };
 static const uint32_t CALIB_MAGIC = 0x43414C42; // 'CALB'
 
+// --- Названия растений (хранятся отдельным ключом в NVS) ---
+// 48 байт на имя — около 23 кириллических символов в UTF-8.
+static const int MAX_NAME_LEN = 48;
+struct NamesData {
+  uint32_t magic;
+  char name[NUM_SENSORS][MAX_NAME_LEN];
+};
+static const uint32_t NAMES_MAGIC = 0x4E414D45; // 'NAME'
+
+// Текущие названия растений (рантайм): дефолты из SENSOR_NAMES, переопределяются NVS.
+char sensorNames[NUM_SENSORS][MAX_NAME_LEN];
+
 PersistData pdata;
 Preferences prefs;
 WebServer server(80);
@@ -162,6 +174,59 @@ void saveCalib() {
     c.water[i] = WATER_VALUE[i];
   }
   prefs.putBytes("calib", &c, sizeof(CalibData));
+}
+
+void loadNames() {
+  // дефолты из кода
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    strncpy(sensorNames[i], SENSOR_NAMES[i], MAX_NAME_LEN - 1);
+    sensorNames[i][MAX_NAME_LEN - 1] = '\0';
+  }
+  size_t len = prefs.getBytesLength("names");
+  if (len == sizeof(NamesData)) {
+    NamesData n;
+    prefs.getBytes("names", &n, sizeof(NamesData));
+    if (n.magic == NAMES_MAGIC) {
+      for (int i = 0; i < NUM_SENSORS; i++) {
+        n.name[i][MAX_NAME_LEN - 1] = '\0'; // страховка
+        if (n.name[i][0] != '\0') {         // пустое имя -> остаётся дефолт
+          strncpy(sensorNames[i], n.name[i], MAX_NAME_LEN - 1);
+          sensorNames[i][MAX_NAME_LEN - 1] = '\0';
+        }
+      }
+      Serial.println("Названия растений загружены из NVS");
+      return;
+    }
+  }
+  Serial.println("Названия в NVS не найдены — используются значения по умолчанию");
+}
+
+void saveNames() {
+  NamesData n;
+  memset(&n, 0, sizeof(NamesData));
+  n.magic = NAMES_MAGIC;
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    strncpy(n.name[i], sensorNames[i], MAX_NAME_LEN - 1);
+    n.name[i][MAX_NAME_LEN - 1] = '\0';
+  }
+  prefs.putBytes("names", &n, sizeof(NamesData));
+}
+
+// Экранирование строки для вставки в JSON.
+String jsonEscape(const char* s) {
+  String o;
+  for (const char* p = s; *p; p++) {
+    char c = *p;
+    switch (c) {
+      case '"':  o += "\\\""; break;
+      case '\\': o += "\\\\"; break;
+      case '\n': o += "\\n";  break;
+      case '\r': o += "\\r";  break;
+      case '\t': o += "\\t";  break;
+      default:   o += c;       break;
+    }
+  }
+  return o;
 }
 
 // ---------- Чтение датчиков ----------
@@ -255,7 +320,7 @@ String buildJson() {
   j += ",\"sensors\":[";
   for (int i = 0; i < NUM_SENSORS; i++) {
     if (i) j += ",";
-    j += "{\"name\":\"" + String(SENSOR_NAMES[i]) + "\"";
+    j += "{\"name\":\"" + jsonEscape(sensorNames[i]) + "\"";
     j += ",\"pin\":" + String(SENSOR_PINS[i]);
     j += ",\"raw\":" + String(liveRaw[i]);
     j += ",\"pct\":" + String(livePct[i], 1);
@@ -310,7 +375,7 @@ void handleCalibGet() {
   String j = "{\"sensors\":[";
   for (int i = 0; i < NUM_SENSORS; i++) {
     if (i) j += ",";
-    j += "{\"name\":\"" + String(SENSOR_NAMES[i]) + "\"";
+    j += "{\"name\":\"" + jsonEscape(sensorNames[i]) + "\"";
     j += ",\"pin\":" + String(SENSOR_PINS[i]);
     j += ",\"raw\":" + String(liveRaw[i]);
     j += ",\"pct\":" + String(livePct[i], 1);
@@ -341,6 +406,29 @@ void handleCalibPost() {
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
+// Переименование растений. Принимает аргументы name0..name{N-1}
+// (передавать можно как все, так и только изменённые).
+void handleNamesPost() {
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    String key = "name" + String(i);
+    if (!server.hasArg(key)) continue;
+    String v = server.arg(key);
+    v.trim();
+    if (v.length() == 0) continue;            // пустое имя игнорируем
+    strncpy(sensorNames[i], v.c_str(), MAX_NAME_LEN - 1);
+    sensorNames[i][MAX_NAME_LEN - 1] = '\0';
+  }
+  saveNames();
+  // вернём актуальные названия
+  String j = "{\"ok\":true,\"names\":[";
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    if (i) j += ",";
+    j += "\"" + jsonEscape(sensorNames[i]) + "\"";
+  }
+  j += "]}";
+  server.send(200, "application/json", j);
+}
+
 // ---------- Setup / Loop ----------
 void setup() {
   Serial.begin(115200);
@@ -354,6 +442,7 @@ void setup() {
 
   loadPersist();
   loadCalib();
+  loadNames();
 
   // Wi-Fi
   WiFi.mode(WIFI_STA);
@@ -405,6 +494,7 @@ void setup() {
   server.on("/calibrate", handleCalibPage);
   server.on("/api/calib", HTTP_GET, handleCalibGet);
   server.on("/api/calib", HTTP_POST, handleCalibPost);
+  server.on("/api/names", HTTP_POST, handleNamesPost);
   server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
   server.begin();
   Serial.println("HTTP-сервер запущен");

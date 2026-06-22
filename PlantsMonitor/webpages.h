@@ -27,8 +27,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     border: 0.5px solid rgba(0,0,0,0.06);
     box-shadow: 0 1px 3px rgba(0,0,0,0.04), 0 8px 30px rgba(0,0,0,0.04);
   }
-  .ring { transform: rotate(-90deg); }
-  .ring__bg { stroke: #e9e9ec; }
+  .gauge { transform: rotate(-90deg); }
+  .gauge__bg { stroke: #e9e9ec; }
   .num { font-feature-settings: "tnum"; letter-spacing: -0.02em; }
 </style>
 </head>
@@ -90,13 +90,16 @@ function buildCards(sensors) {
     const el = document.createElement('div');
     el.className = 'card rounded-3xl p-5 flex flex-col items-center';
     el.innerHTML = `
-      <div class="w-full flex items-center justify-between mb-3">
-        <span class="text-sm font-medium text-neutral-700 truncate">${s.name}</span>
-        <span class="text-[10px] text-neutral-400">GPIO ${s.pin}</span>
+      <div class="w-full flex items-center justify-between mb-3 gap-2">
+        <span id="nameWrap${i}" class="flex items-center gap-1 min-w-0 flex-1">
+          <span id="name${i}" class="text-sm font-medium text-neutral-700 truncate">${esc(s.name)}</span>
+          <button onclick="editName(${i})" title="Переименовать" class="shrink-0 text-neutral-300 hover:text-blue-500 transition leading-none">✎</button>
+        </span>
+        <span class="text-[10px] text-neutral-400 shrink-0">GPIO ${s.pin}</span>
       </div>
       <div class="relative w-28 h-28">
-        <svg class="ring w-28 h-28" viewBox="0 0 120 120">
-          <circle class="ring__bg" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>
+        <svg class="gauge w-28 h-28" viewBox="0 0 120 120">
+          <circle class="gauge__bg" cx="60" cy="60" r="52" fill="none" stroke-width="10"/>
           <circle id="arc${i}" cx="60" cy="60" r="52" fill="none" stroke-width="10"
                   stroke-linecap="round" stroke-dasharray="326.7" stroke-dashoffset="326.7"/>
         </svg>
@@ -113,8 +116,69 @@ function buildCards(sensors) {
   cardsBuilt = true;
 }
 
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+const editing = new Set();
+const origName = {};
+
+function restoreLabel(i, text) {
+  const wrap = document.getElementById('nameWrap'+i);
+  if (!wrap) return;
+  wrap.innerHTML = `
+    <span id="name${i}" class="text-sm font-medium text-neutral-700 truncate">${esc(text)}</span>
+    <button onclick="editName(${i})" title="Переименовать" class="shrink-0 text-neutral-300 hover:text-blue-500 transition leading-none">✎</button>`;
+  editing.delete(i);
+}
+
+function editName(i) {
+  if (editing.has(i)) return;
+  editing.add(i);
+  const cur = document.getElementById('name'+i).textContent;
+  origName[i] = cur;
+  const wrap = document.getElementById('nameWrap'+i);
+  wrap.innerHTML = `
+    <input id="nameInput${i}" maxlength="40"
+           class="text-sm font-medium text-neutral-800 bg-neutral-100 rounded-lg px-2 py-1 w-full min-w-0 focus:outline-none focus:ring-2 focus:ring-blue-300">
+    <button onclick="saveName(${i})" title="Сохранить" class="shrink-0 text-green-500 hover:text-green-600 leading-none">✓</button>
+    <button onclick="restoreLabel(${i}, origName[${i}])" title="Отмена" class="shrink-0 text-neutral-400 hover:text-red-500 leading-none">✕</button>`;
+  const inp = document.getElementById('nameInput'+i);
+  inp.value = cur;
+  inp.focus();
+  inp.select();
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); saveName(i); }
+    else if (e.key === 'Escape') { e.preventDefault(); restoreLabel(i, origName[i]); }
+  });
+}
+
+async function saveName(i) {
+  const inp = document.getElementById('nameInput'+i);
+  if (!inp) return;
+  const v = inp.value.trim();
+  if (!v) { restoreLabel(i, origName[i]); return; }
+  const params = new URLSearchParams();
+  params.append('name'+i, v);
+  try {
+    const r = await fetch('/api/names', {
+      method: 'POST',
+      headers: {'Content-Type':'application/x-www-form-urlencoded'},
+      body: params.toString()
+    });
+    const data = await r.json();
+    const name = (data.names && data.names[i]) ? data.names[i] : v;
+    restoreLabel(i, name);
+    if (chart && chart.data.datasets[i]) { chart.data.datasets[i].label = name; chart.update('none'); }
+  } catch (e) {
+    restoreLabel(i, origName[i]);
+  }
+}
+
 function updateCards(sensors) {
   sensors.forEach((s, i) => {
+    const ne = document.getElementById('name'+i);
+    if (ne && !editing.has(i)) ne.textContent = s.name;
     const p = Math.round(s.pct);
     const arc = document.getElementById('arc'+i);
     const C = 2 * Math.PI * 52; // 326.7
@@ -172,7 +236,10 @@ function updateChart(data) {
     });
   } else {
     chart.data.labels = labels;
-    chart.data.datasets.forEach((ds, i) => ds.data = data.history.map(h => h.v[i]));
+    chart.data.datasets.forEach((ds, i) => {
+      ds.data = data.history.map(h => h.v[i]);
+      if (data.sensors[i] && !editing.has(i)) ds.label = data.sensors[i].name;
+    });
     chart.update('none');
   }
 }
